@@ -16,6 +16,9 @@
   const light = location.search.includes('light');
   if(root.classList.contains('light')!==light)$('theme').click();
   check(root.classList.contains('light')===light,'theme');
+  const palette=getComputedStyle(root);
+  check(palette.getPropertyValue('--accent').trim()===(light?'#a53b18':'#ffb477'),'accent color');
+  check(getComputedStyle(document.querySelector('h1')).fontFamily.includes('Georgia'),'heading font');
   const downloads=[];
   const original=download;
   download=(blob,ext)=>downloads.push({blob,ext});
@@ -25,6 +28,12 @@
   $('png').click();
   for(let i=0;i<80 && downloads.length<2;i++)await new Promise(r=>setTimeout(r,25));
   check(downloads[1]?.blob.type==='image/png','PNG export');
+  const image=await createImageBitmap(downloads[1].blob);
+  const pixel=document.createElement('canvas').getContext('2d');
+  pixel.drawImage(image,0,0);
+  const rgb=pixel.getImageData(0,0,1,1).data.slice(0,3).join(',');
+  check(rgb===(light?'245,241,233':'24,23,21'),'export theme');
+  image.close();
   download=original;
   check(document.documentElement.scrollWidth<=innerWidth,'mobile width');
   document.body.dataset.check='passed';
