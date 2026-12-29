@@ -110,3 +110,17 @@ h1{font-size:21px}
 #tools{gap:9px}
 .controls input{width:100%}
 }
+#identity>small{max-width:40%}
+.person .meta,.person>div{max-width:100%}
+@media(max-width:700px){
+  #identity>small{max-width:100%;flex-basis:100%}
+  #identity{align-items:flex-start}
+  .person{flex-basis:calc(100% - 70px)}
+  #calendar{min-width:0;--gap:1px}
+  .weekgrid,.months{margin-left:24px}
+  .weekgrid button[data-day]::before{font-size:9px;right:calc(100% + 3px)}
+  .months span:nth-child(even){visibility:hidden}
+  .months span{font-size:9px}
+  .weekgrid button{aspect-ratio:auto;height:12px}
+  .months span:last-child{display:none}
+}

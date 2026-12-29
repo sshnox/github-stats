@@ -158,7 +158,7 @@ async function activity() {
 
 function locationFor() {
   const url=new URL(location.href);
-  url.search='';
+  url.search='';url.hash='';
   if(!current.sample) url.searchParams.set('user',current.user.login);
   if(rival) url.searchParams.set('compare',rival.user.login);
   if($('order').value==='recent') url.searchParams.set('order','recent');
@@ -180,7 +180,7 @@ async function compare(login) {
   if(!current || !Stats.login(login)) return notify('Enter a valid GitHub username.');
   compareRequest?.abort();
   const ctrl=compareRequest=new AbortController();
-  rival=null;
+  rival=null;sync();
   const panel=$('comparison');
   panel.hidden=false;panel.textContent='Loading comparison…';
   try {
@@ -195,10 +195,14 @@ async function compare(login) {
   } catch(e){ if(!ctrl.signal.aborted) panel.textContent=e.message; }
 }
 async function load(login,other) {
-  if(login && !Stats.login(login))return notify('Enter a GitHub username without spaces or slashes.');
+  if(login && !Stats.login(login)){
+    if(!current){current=demo();render(current);}
+    return notify('Enter a valid GitHub username. Showing '+(current.sample?'sample data.':'@'+current.user.login+'.'));
+  }
   request?.abort();compareRequest?.abort();activityRequest?.abort();
   const ctrl=request=new AbortController();
   setTab(false);
+  $('compare').disabled=true;
   notify('Loading public GitHub profile…');
   try {
     const data=login?await profile(login,ctrl.signal):demo();
@@ -211,9 +215,10 @@ async function load(login,other) {
   } catch(e) {
     if(ctrl.signal.aborted)return;
     if(!current){current=demo();render(current);}
+    else if (!current.activity) activity();
     notify(e.message+' Showing '+(current.sample?'sample data.':'@'+current.user.login+'.'));
     quota();
-  }
+  } finally { if (!ctrl.signal.aborted) $('compare').disabled=false; }
 }
 function download(blob,ext) {
   const a=document.createElement('a');
@@ -260,7 +265,11 @@ $('json').onclick=()=>{
 };
 $('share').onclick=async()=>{
   if(!current)return;
-  if(location.protocol==='file:')return notify('Serve this preview over HTTP to copy a shareable URL.');
+  if(!location.protocol.startsWith('http')){
+    const query=new URL(locationFor()).search.slice(1);
+    window.prompt('Open the same preview file and append this fragment to its address', '#'+query);
+    return;
+  }
   try {await navigator.clipboard.writeText(locationFor());notify('Link copied'+(current.sample?' · Sample data':''));}
   catch {window.prompt('Copy profile URL',locationFor());}
 };
@@ -270,7 +279,7 @@ $('theme').onclick=()=>{
   const light=root.classList.toggle('light');
   try {localStorage.setItem('ghstats-theme',light?'light':'dark');} catch {}
 };
-const params=new URLSearchParams(location.search);
+const params=new URLSearchParams(location.search || location.hash.slice(1));
 if(['3','5','10','20'].includes(params.get('limit'))) $('limit').value=params.get('limit');
 if(params.get('order')==='recent') $('order').value='recent';
 load(params.get('user'),params.get('compare'));

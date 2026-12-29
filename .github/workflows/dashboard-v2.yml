@@ -23,3 +23,15 @@ jobs:
         with:
           name: dashboard-screens
           path: screenshots/*.png
+  public-api-smoke:
+    if: github.event_name == 'pull_request' && github.head_ref == 'v2-development'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node tests/smoke.mjs
