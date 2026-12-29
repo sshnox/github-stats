@@ -19,12 +19,18 @@ jobs:
           node-version: 24
       - run: node --test tests/stats.test.js
       - run: bash tests/browser.sh
+      - run: python3 scripts/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-package
+          path: dist/*
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: dashboard-screens
           path: screenshots/*.png
   public-api-smoke:
-    if: github.event_name == 'pull_request' && github.head_ref == 'v2-development'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -35,3 +41,68 @@ jobs:
         with:
           node-version: 24
       - run: node tests/smoke.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  release:
+    needs: [dashboard, public-api-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release GitHub Stats v2.0.0 (#6)')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dashboard-package
+          path: dist
+      - name: Publish and verify GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file=github-stats-v2.0.0.zip
+          (cd dist && sha256sum -c "$file.sha256")
+          gh release create v2.0.0 "dist/$file" "dist/$file.sha256" \
+            --target "$GITHUB_SHA" --title 'GitHub Stats v2.0.0 · Copper & Paper' \
+            --notes-file docs/release-2.0.0.md --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v2.0.0" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release download v2.0.0 --dir verify
+          cmp "dist/$file" "verify/$file"
+          cmp "dist/$file.sha256" "verify/$file.sha256"
+          gh release view v2.0.0 --json url,isDraft,isPrerelease,assets
+
+  verify-pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Pages configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/pages" --jq '{html_url,status,build_type,source}' || true
+      - name: Verify deployed dashboard and assets
+        run: |
+          set -euo pipefail
+          url=https://sshnox.github.io/github-stats
+          for attempt in {1..12}; do
+            ok=true
+            for file in index.html js/api.js js/app.js js/charts.js css/style.css; do
+              if ! curl -fsSL --max-time 10 "$url/$file?v=$GITHUB_SHA" -o /tmp/site-file || ! cmp -s "$file" /tmp/site-file; then
+                ok=false
+                break
+              fi
+            done
+            if $ok; then echo "Verified $url/ at $GITHUB_SHA"; exit 0; fi
+            sleep 10
+          done
+          exit 1

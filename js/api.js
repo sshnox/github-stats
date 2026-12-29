@@ -4,6 +4,31 @@ const GHApi = (() => {
   function rate() {
     return Object.entries(limits).map(([k,v]) => k + ' ' + v.left + '/' + v.max).join(' · ');
   }
+  // Retain only the public fields displayed in the dashboard and exports.
+  function compact(path, value) {
+    if (path.startsWith('/users/') && Array.isArray(value)) {
+      return value.map(({id, owner, name, private: hidden, fork, archived, language,
+        stargazers_count, forks_count, pushed_at, description}) => ({
+        id, owner: {login: owner.login}, name, private: hidden, fork, archived, language,
+        stargazers_count, forks_count, pushed_at, description
+      }));
+    }
+    if (path.startsWith('/users/')) {
+      const {login, name, type, public_repos, followers, avatar_url, bio, blog,
+        location, company, created_at} = value;
+      return {login, name, type, public_repos, followers, avatar_url, bio, blog,
+        location, company, created_at};
+    }
+    if (path.startsWith('/search/') && Array.isArray(value.items)) {
+      return {
+        total_count: value.total_count, incomplete_results: value.incomplete_results,
+        items: value.items.map(({title, html_url, repository_url}) =>
+          ({title, html_url, repository_url}))
+      };
+    }
+    return value;
+  }
+
   async function request(path, group, signal) {
     let quota = limits[group];
     if (quota?.until > Date.now()) throw Error('Rate limited until ' + new Date(quota.until).toLocaleTimeString());
@@ -23,16 +48,19 @@ const GHApi = (() => {
     if (res.status === 202) throw Error('GitHub is preparing statistics. Retry shortly.');
     if (res.status === 204) throw Error('No statistics returned.');
     if (!res.ok) throw Error('GitHub returned ' + res.status + '.');
-    const value = await res.json();
-    if (!value.incomplete_results) {
+    const value = compact(path, await res.json());
+    const activity = path.endsWith('/stats/commit_activity');
+    if (!value.incomplete_results && (!activity || (Array.isArray(value) && value.length))) {
       if (cache.size >= 150) cache.delete(cache.keys().next().value);
       cache.set(path, { value, until: Date.now() + 300000 });
     }
     return value;
   }
   function get(path, signal) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const hit = cache.get(path);
     if (hit?.until > Date.now()) return Promise.resolve(hit.value);
+    if (hit) cache.delete(path);
     const old = pending.get(path);
     if (old && !old.signal?.aborted) return old.promise;
     const promise = request(path, path.startsWith('/search/') ? 'search' : 'core',
@@ -62,5 +90,25 @@ const GHApi = (() => {
     return { count:data.incomplete_results ? null : data.total_count, partial:data.incomplete_results,
       items:data.items.map(i => ({ title:i.title, url:i.html_url, repo:i.repository_url.split('/').slice(-2).join('/') })) };
   }
-  return { get, repos, query, merges, rate };
+  // Each worker claims a distinct slot; keep results in the selected order.
+  async function activity(login, selected, signal, progress) {
+    let cursor = 0, completed = 0;
+    const results = new Array(selected.length);
+    async function worker() {
+      while (cursor < selected.length && !signal.aborted) {
+        const index = cursor++;
+        const { name } = selected[index];
+        try {
+          const weeks = await get('/repos/' + login + '/' + name + '/stats/commit_activity', signal);
+          results[index] = { name, weeks };
+        } catch (error) {
+          results[index] = { name, error: error.message };
+        }
+        if (!signal.aborted) progress(++completed);
+      }
+    }
+    await Promise.all([worker(), worker()]);
+    return results;
+  }
+  return { get, repos, query, merges, rate, activity };
 })();

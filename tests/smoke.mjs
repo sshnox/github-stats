@@ -1,8 +1,15 @@
-// Optional manual check against public endpoints. Never needs a token.
+// Anonymous locally. CI supplies its temporary read-only token to this test process only.
 import vm from 'node:vm';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const api=vm.runInNewContext(fs.readFileSync('js/api.js','utf8')+'\nGHApi',{fetch,AbortSignal});
+function publicFetch(url, options) {
+  const target = new URL(url);
+  assert.equal(target.origin, 'https://api.github.com');
+  const headers = new Headers(options.headers);
+  if (process.env.GH_TOKEN) headers.set('Authorization', 'Bearer ' + process.env.GH_TOKEN);
+  return fetch(target, {...options, headers, redirect: 'error'});
+}
+const api=vm.runInNewContext(fs.readFileSync('js/api.js','utf8')+'\nGHApi',{fetch:publicFetch,AbortSignal});
 const user=await api.get('/users/sshnox');
 assert.equal(user.login.toLowerCase(),'sshnox');
 const repos=await api.repos(user.login);

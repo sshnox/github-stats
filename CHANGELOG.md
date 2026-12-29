@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 · Unreleased
+## 2.0.0 · 2026-12-29
 
 - Select activity across up to 20 most-starred or most-recently-pushed repositories. Report skipped repositories, UTC date coverage and attribution to all contributors.
 - Replace the duplicate Watchers statistic with public authored merged PRs. Separate external merges and link to the underlying GitHub search.

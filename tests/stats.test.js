@@ -69,3 +69,43 @@ test('owned public repos only, pagination and deduplication',async()=>{
   });
   assert.equal((await api.repos('alex')).length,1);assert.equal(page,2);
 });
+test('activity limits parallel work, reports gaps and preserves selection order',async()=>{
+  let active=0, peak=0;
+  const api=script('api','GHApi',async url=>{
+    active++;peak=Math.max(active,peak);
+    await new Promise(resolve=>setTimeout(resolve,url.includes('/one/')?15:1));
+    active--;
+    return url.includes('/two/')?new Response(null,{status:202}):Response.json([{week:0,days:Array(7).fill(1)}]);
+  });
+  const selected=['one','two','three','four'].map(name=>({name}));
+  const progress=[];
+  const result=await api.activity('alex',selected,new AbortController().signal,n=>progress.push(n));
+  assert.equal(peak,2);
+  assert.equal(result.map(r=>r.name).join(','),'one,two,three,four');
+  assert.match(result[1].error,/preparing/);
+  assert.deepEqual(progress,[1,2,3,4]);
+});
+test('switching profiles stops queued activity and progress updates',async()=>{
+  const controller=new AbortController();
+  let calls=0;
+  const api=script('api','GHApi',async()=>{
+    calls++;
+    controller.abort();
+    return Response.json([]);
+  });
+  await api.activity('alex',rows,controller.signal,()=>assert.fail('stale progress'));
+  assert.equal(calls,1);
+});
+test('empty activity is retried and unused profile fields are excluded',async()=>{
+  let calls=0;
+  const api=script('api','GHApi',async url=>{
+    calls++;
+    return Response.json(url.includes('/users/')?{login:'alex',email:'unused'}:[]);
+  });
+  const user=await api.get('/users/alex');
+  assert.equal(user.login,'alex');
+  assert.equal('email' in user,false);
+  await api.get('/repos/alex/a/stats/commit_activity');
+  await api.get('/repos/alex/a/stats/commit_activity');
+  assert.equal(calls,3);
+});

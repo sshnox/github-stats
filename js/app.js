@@ -27,7 +27,7 @@ function demo(other=false) {
     ]} };
 }
 async function profile(login,signal) {
-  const user = await GHApi.get('/users/'+login,signal);
+  const user = await GHApi.get('/users/'+login.toLowerCase(),signal);
   const data = {user};
   const jobs = {repos:GHApi.repos(user.login,signal)};
   if (user.type === 'User') {
@@ -126,25 +126,34 @@ async function activity() {
   $('retry').hidden=true; $('included').textContent='All contributors to the selected public repositories.';
   $('coverage').textContent='Loading '+selected.length+' repositories…';
   data.activity=null;
-  for (const r of selected) {
-    try {
-      let weeks;
-      if (data.sample) {
-        const start=Stats.combine([])[0].date/1000;
-        weeks=Array.from({length:52},(_,w)=>({week:start+w*604800,days:Array.from({length:7},(_,d)=>{
-          const x=Math.abs(Math.sin(17*w+71*d+data.repos.indexOf(r)*101));
-          return x>.76?Math.floor(10*(x-.75)*4):0;
-        })}));
-      } else weeks=await GHApi.get('/repos/'+data.user.login+'/'+r.name+'/stats/commit_activity',ctrl.signal);
-      if (ctrl.signal.aborted) return;
-      if(!Stats.valid(weeks)) throw Error('Statistics not ready.');
-      series.push(weeks); covered.push(r.name);
-    } catch(e) {
-      if(ctrl.signal.aborted) return;
-      skipped.push(r.name+' — '+e.message);
+  if (data.sample) {
+    const start = Stats.combine([])[0].date / 1000;
+    for (const repo of selected) {
+      const index = data.repos.indexOf(repo);
+      const weeks = Array.from({length:52}, (_,w) => ({
+        week: start + w * 604800,
+        days: Array.from({length:7}, (_,d) => {
+          const x = Math.abs(Math.sin(17*w + 71*d + index*101));
+          return x > .76 ? Math.floor(40*(x-.75)) : 0;
+        })
+      }));
+      covered.push(repo.name);
+      series.push(weeks);
     }
-    quota();
-    $('coverage').textContent='Checked '+(covered.length+skipped.length)+' of '+selected.length+' repositories…';
+  } else {
+    const results = await GHApi.activity(data.user.login, selected, ctrl.signal, completed => {
+      quota();
+      $('coverage').textContent = 'Checked ' + completed + ' of ' + selected.length + ' repositories…';
+    });
+    if (ctrl.signal.aborted) return;
+    for (const { name, weeks, error } of results) {
+      if (Stats.valid(weeks)) {
+        covered.push(name);
+        series.push(weeks);
+      } else {
+        skipped.push(name + ' — ' + (error || 'Statistics not ready.'));
+      }
+    }
   }
   const cells=Stats.combine(series);
   const sum=cells.reduce((s,c)=>s+(c.count || 0),0);
