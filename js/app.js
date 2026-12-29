@@ -1,373 +1,276 @@
-/* app.js — Main application */
 'use strict';
-
-/* ── DOM refs ────────────────────────────────────────────────── */
 const $ = id => document.getElementById(id);
-const searchForm    = $('searchForm');
-const searchInput   = $('searchInput');
-const searchBtn     = $('searchBtn');
-const loader        = $('loader');
-const loaderText    = $('loaderText');
-const errorBanner   = $('errorBanner');
-const errorMsg      = $('errorMsg');
-const errorDismiss  = $('errorDismiss');
-const dashboard     = $('dashboard');
-const hero          = $('hero');
-
-/* ── Utils ───────────────────────────────────────────────────── */
-function showLoader(msg = 'Fetching profile…') {
-  loader.style.display = 'flex';
-  loaderText.textContent = msg;
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const number = n => n == null ? '—' : n.toLocaleString('en-US');
+const link = (url,label) => /^https?:\/\//i.test(url) ? '<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(label)+'</a>' : esc(label);
+const git = 'https://github.com/';
+const labels = ['Public repos','Stars','Forks received','Followers','Merged PRs'];
+const colors = ['#46cba1','#84a6fb','#edbc60','#bb95ef','#f28b89','#81cce2','#90a0af'];
+let current, rival, request, compareRequest, activityRequest, visible = 10;
+const fmt = time => new Date(time).toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric',timeZone:'UTC'});
+function notify(text) { $('notice').textContent = text; }
+function quota() { $('quota').textContent = GHApi.rate() ? 'API remaining · '+GHApi.rate() : '5-minute session cache'; }
+function demo(other=false) {
+  const login = other ? 'river-example' : 'atlas-example';
+  const repos = Array.from({length:other?18:26},(_,i)=>({
+    name:['vector-search','paper-trail','orbit-ui','notebook-tools','query-engine','map-kit'][i] || 'project-'+(i+1),
+    description:['Semantic search for small document collections','A reading list with local annotations','Accessible components for developer tools'][i],
+    stars:Math.floor((other?575:843)/(i+1)**1.65), forks:Math.floor(105/(i+1)),fork:i%9===8,
+    language:['Python','TypeScript','Python','Rust','JavaScript','Python','TypeScript','Go'][i%8],
+    archived:i===14, updated:new Date(Date.now()-(26-i)*86400000).toISOString()
+  }));
+  return { sample:true,user:{login,name:other?'River Lane':'Alex Morgan',public_repos:repos.length,
+    bio:'Building open-source tools for search, data and developer workflows.',location:'Sample profile',followers:other?890:1240},
+    repos, total:{count:other?62:86}, outside:{count:other?23:34,items:[
+      {repo:'sample-labs/search',title:'Improve indexing for multilingual documents'},
+      {repo:'open-sample/dashboard',title:'Preserve chart labels on small screens'}
+    ]} };
 }
-function hideLoader() { loader.style.display = 'none'; }
-
-function showError(msg) {
-  errorMsg.textContent = msg;
-  errorBanner.style.display = 'flex';
-}
-function hideError() { errorBanner.style.display = 'none'; }
-
-function formatNum(n) {
-  if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
-  return String(n);
-}
-
-function timeAgo(dateStr) {
-  const d = new Date(dateStr);
-  const diff = Date.now() - d.getTime();
-  const days = Math.floor(diff / 86400000);
-  if (days === 0) return 'today';
-  if (days === 1) return 'yesterday';
-  if (days < 30)  return `${days}d ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  return `${Math.floor(months / 12)}y ago`;
-}
-
-/* ── Rate limit ──────────────────────────────────────────────── */
-async function updateRateLimit() {
-  const rate = await GHApi.getRateLimit();
-  if (rate) {
-    const reset = new Date(rate.reset * 1000).toLocaleTimeString();
-    $('rateLimit').textContent = `API: ${rate.remaining}/${rate.limit} · resets ${reset}`;
+async function profile(login,signal) {
+  const user = await GHApi.get('/users/'+login,signal);
+  const data = {user};
+  const jobs = {repos:GHApi.repos(user.login,signal)};
+  if (user.type === 'User') {
+    jobs.total = GHApi.merges(user.login,false,signal);
+    jobs.outside = GHApi.merges(user.login,true,signal);
   }
+  await Promise.all(Object.entries(jobs).map(async ([key,promise])=>{
+    try { data[key] = await promise; }
+    catch (e) { data[key+'Error'] = e.message; }
+  }));
+  return data;
 }
-updateRateLimit();
-
-/* ── Search ──────────────────────────────────────────────────── */
-function setLoading(on) {
-  searchBtn.disabled = on;
-  searchBtn.classList.toggle('loading', on);
+function metrics(data) {
+  const t = data.repos && Stats.totals(data.repos);
+  return [data.user.public_repos,t?.stars,t?.forks,data.user.followers,data.total?.count];
+}
+function render(data) {
+  const u=data.user, t=Stats.totals(data.repos || []);
+  const blog=u.blog && (/^https?:\/\//i.test(u.blog)?u.blog:'https://'+u.blog);
+  $('identity').innerHTML=(data.sample?'<div class="avatar">'+(u.name.split(' ').map(w=>w[0]).join(''))+'</div>':
+    '<img alt="" referrerpolicy="no-referrer" src="'+esc(u.avatar_url)+'">')+
+    '<div class="person"><h1>'+esc(u.name || u.login)+'</h1>'+
+    (data.sample?'@'+u.login:link(git+u.login,'@'+u.login+' ↗'))+
+    '<div>'+esc(u.bio)+'</div><div class="meta">'+[u.location,u.company,u.created_at && 'Joined '+fmt(u.created_at)].filter(Boolean).map(v=>'<span>'+esc(v)+'</span>').join('')+
+    (blog?link(blog,u.blog):'')+'</div></div><small>'+ (data.sample?'Illustrative data':data.repos? t.own.length+' originals · '+data.repos.length+' of '+u.public_repos+' repos loaded':esc(data.reposError))+'</small>';
+  $('metrics').innerHTML=metrics(data).map((v,i)=>'<div class="metric"><span>'+labels[i]+'</span><b>'+number(v)+'</b></div>').join('');
+  const partial = data.repos && data.repos.length < u.public_repos;
+  if (!data.sample) notify(partial?'Partial data. Stars, forks and languages cover loaded non-forks only.':'Stars, forks and languages cover loaded non-forks. PRs are authored by this account.');
+  renderLanguages(t);
+  const outside = data.outside;
+  $('prLink').innerHTML = data.sample || u.type==='Organization'?'':link(git+'search?type=pullrequests&q='+encodeURIComponent(GHApi.query(u.login,true)),'View external PRs ↗');
+  $('pulls').innerHTML = u.type === 'Organization' ? '<p>Authored PRs are available for individual accounts.</p>' :
+    '<p>'+number(outside?.count)+' merged outside this account · '+number(data.total?.count)+' merged overall. Latest external merges by update date.</p>'+
+    [data.totalError,data.outsideError,(outside?.partial || data.total?.partial) && 'GitHub returned partial search results.'].filter(Boolean).map(s=>'<p>'+esc(s)+'</p>').join('')+
+    (outside?.items || []).map(i=>'<div class="pull"><span>'+link(i.url,i.title)+'</span><small>'+esc(i.repo)+'</small></div>').join('');
+  $('filter').value=''; $('scope').value='own'; visible=10;
+  table(); activity(); quota();
+}
+function renderLanguages(t) {
+  const langs = t.langs.slice(0,6);
+  if (t.langs.length>6) langs.push(['Other languages',t.langs.slice(6).reduce((a,b)=>a+b[1],0)]);
+  $('languages').innerHTML = !langs.length?'<p>No language breakdown available.</p>':'<div class="stack">'+langs.map(([name,n],i)=>
+    '<button style="--c:'+colors[i]+';flex:'+n+'" title="'+esc(name)+'" aria-label="Show '+esc(name)+'" data-lang="'+i+'"></button>').join('')+'</div>'+
+    langs.map(([name,n],i)=>'<div class="language"><span class="dot" style="--c:'+colors[i]+'"></span>'+esc(name)+'<b>'+n+'</b><small>'+Math.round(100*n/t.own.length)+'%</small></div>').join('');
+  $('languages').querySelectorAll('button').forEach(b=>b.onclick=()=>{
+    $('scope').value='own'; $('filter').value=langs[b.dataset.lang][0];visible=10;table();$('filter').focus();
+  });
+}
+function table() {
+  if (!current) return;
+  const mode=$('scope').value, sort=$('sort').value, q=$('filter').value.trim().toLowerCase();
+  const all=current.repos || [];
+  const other=Stats.totals(all).langs.slice(6).map(([l])=>l);
+  const rows=all.filter(r=>mode==='all'||(mode==='own'?!r.fork:r[mode]))
+    .filter(r=>q==='other languages'?other.includes(r.language || 'Unclassified'):(r.name+' '+(r.language || 'Unclassified')).toLowerCase().includes(q))
+    .sort((a,b)=>sort==='name'?a.name.localeCompare(b.name):sort==='updated'?(b.updated||'').localeCompare(a.updated||''):b[sort]-a[sort]);
+  $('repoHeading').textContent='Repositories · '+rows.length;
+  $('repos').innerHTML=rows.slice(0,visible).map(r=>'<div class="repo"><div>'+
+    (current.sample?esc(r.name):link(git+current.user.login+'/'+r.name,r.name))+
+    (r.fork?' · fork':'')+(r.archived?' · archived':'')+'<p>'+esc(r.description)+'</p></div><span>'+esc(r.language || '—')+'</span><span>★ '+number(r.stars)+'</span><span>'+number(r.forks)+' forks</span><small>'+(r.updated?fmt(r.updated):'—')+'</small></div>').join('') || '<p>'+esc(current.reposError || 'No matching repositories.')+'</p>';
+  $('more').hidden=visible>=rows.length;
+}
+function draw(cells) {
+  const peak=Math.max(1,...cells.map(c=>c.count || 0));
+  let months='',html='';
+  for(let w=0;w<52;w++){
+    const d=new Date(cells[w*7].date);
+    if (d.getUTCDate()<=7 && w<50) months+='<span style="grid-column:'+(w+1)+'">'+d.toLocaleString('en',{month:'short',timeZone:'UTC'})+'</span>';
+  }
+  for(let i=0;i<364;i++){
+    const {date,count}=cells[i],row=i%7;
+    const level=Math.ceil(4*Math.sqrt((count || 0)/peak));
+    const label=fmt(date)+' · '+(count===null?'No data':number(count)+' commits');
+    const weekday=i===1||i===3||i===5?' data-day="'+['','Mon','','Wed','','Fri'][i]+'"':'';
+    html+='<button tabindex="'+(i===0?0:-1)+'" aria-label="'+label+'" title="'+label+'"'+weekday+
+      ' style="grid-area:'+(row+1)+' / '+(1+Math.floor(i/7))+';background:'+(count===null?'transparent':'color-mix(in srgb,var(--heat) '+level*25+'%,var(--zero))')+'"></button>';
+  }
+  $('calendar').innerHTML='<div class="months">'+months+'</div><div class="weekgrid">'+html+'</div>';
+  const nodes=$('calendar').querySelectorAll('button');
+  nodes.forEach((b,i)=>{
+    b.onfocus=b.onmouseenter=b.onclick=()=>{ $('dayInfo').textContent=b.title; };
+    b.onkeydown=e=>{
+      const jump={ArrowRight:7,ArrowLeft:-7,ArrowUp:-1,ArrowDown:1}[e.key];
+      if(jump && nodes[i+jump]){e.preventDefault();b.tabIndex=-1;nodes[i+jump].tabIndex=0;nodes[i+jump].focus();}
+    };
+  });
+}
+async function activity() {
+  if(!current) return;
+  activityRequest?.abort();
+  const ctrl=activityRequest=new AbortController(), data=current;
+  const order=$('order').value, limit=Number($('limit').value);
+  const selected=Stats.select(data.repos || [],order,limit);
+  const covered=[], skipped=[], series=[];
+  $('calendar').innerHTML=''; $('dayInfo').textContent='All contributors · UTC';
+  $('retry').hidden=true; $('included').textContent='All contributors to the selected public repositories.';
+  $('coverage').textContent='Loading '+selected.length+' repositories…';
+  data.activity=null;
+  for (const r of selected) {
+    try {
+      let weeks;
+      if (data.sample) {
+        const start=Stats.combine([])[0].date/1000;
+        weeks=Array.from({length:52},(_,w)=>({week:start+w*604800,days:Array.from({length:7},(_,d)=>{
+          const x=Math.abs(Math.sin(17*w+71*d+data.repos.indexOf(r)*101));
+          return x>.76?Math.floor(10*(x-.75)*4):0;
+        })}));
+      } else weeks=await GHApi.get('/repos/'+data.user.login+'/'+r.name+'/stats/commit_activity',ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      if(!Stats.valid(weeks)) throw Error('Statistics not ready.');
+      series.push(weeks); covered.push(r.name);
+    } catch(e) {
+      if(ctrl.signal.aborted) return;
+      skipped.push(r.name+' — '+e.message);
+    }
+    quota();
+    $('coverage').textContent='Checked '+(covered.length+skipped.length)+' of '+selected.length+' repositories…';
+  }
+  const cells=Stats.combine(series);
+  const sum=cells.reduce((s,c)=>s+(c.count || 0),0);
+  data.activity={order,limit,covered,skipped,cells};
+  $('coverage').textContent=(covered.length?number(sum)+' commits':'Unavailable')+' · '+covered.length+'/'+selected.length+' repos · 52 weeks · all contributors';
+  $('included').textContent='Included: '+(covered.join(', ')||'none')+'. '+skipped.join(' · ');
+  $('retry').hidden=!skipped.length;
+  if(covered.length) draw(cells);
+  else $('calendar').textContent=data.reposError || (selected.length?'No statistics returned. See coverage for details.':'No non-fork repositories.');
 }
 
-async function loadUser(username) {
-  if (!username.trim()) return;
-  username = username.trim().toLowerCase();
-
-  // Update URL
-  history.pushState({}, '', `?user=${encodeURIComponent(username)}`);
-
-  hideError();
-  showLoader('Fetching profile…');
-  setLoading(true);
-  dashboard.style.display = 'none';
-
+function locationFor() {
+  const url=new URL(location.href);
+  url.search='';
+  if(!current.sample) url.searchParams.set('user',current.user.login);
+  if(rival) url.searchParams.set('compare',rival.user.login);
+  if($('order').value==='recent') url.searchParams.set('order','recent');
+  if($('limit').value!=='3') url.searchParams.set('limit',$('limit').value);
+  return url.href;
+}
+function sync() {
+  if(location.protocol.startsWith('http') && current) history.replaceState(null,'',locationFor());
+}
+function setTab(compare) {
+  $('against').hidden=!compare;
+  $('overview').setAttribute('aria-pressed',String(!compare));
+  $('compare').setAttribute('aria-pressed',String(compare));
+  if(!compare) {
+    compareRequest?.abort();rival=null;$('comparison').hidden=true;sync();
+  } else $('second').focus();
+}
+async function compare(login) {
+  if(!current || !Stats.login(login)) return notify('Enter a valid GitHub username.');
+  compareRequest?.abort();
+  const ctrl=compareRequest=new AbortController();
+  rival=null;
+  const panel=$('comparison');
+  panel.hidden=false;panel.textContent='Loading comparison…';
   try {
-    // 1. User profile
-    const user = await GHApi.getUser(username);
-
-    showLoader('Loading repositories…');
-
-    // 2. Repos
-    const repos = await GHApi.getRepos(username);
-
-    showLoader('Crunching stats…');
-
-    // 3. Aggregate
-    const stats = aggregateStats(repos);
-
-    // 4. Commit activity (top 3 repos by stars for performance)
-    const topReposByStars = repos
-      .filter(r => !r.fork)
-      .sort((a, b) => b.stargazers_count - a.stargazers_count)
-      .slice(0, 3);
-
-    let combinedWeeks = null;
-    for (const repo of topReposByStars) {
-      showLoader(`Loading commit activity for ${repo.name}…`);
-      const activity = await GHApi.getCommitActivity(username, repo.name);
-      if (activity && Array.isArray(activity) && activity.length > 0) {
-        if (!combinedWeeks) {
-          combinedWeeks = activity;
-        } else {
-          activity.forEach((week, i) => {
-            if (combinedWeeks[i]) {
-              week.days.forEach((d, j) => { combinedWeeks[i].days[j] += d; });
-            }
-          });
-        }
-      }
-    }
-
-    // 5. Render
-    renderProfile(user);
-    renderStats(user, stats, repos);
-    renderLanguages(stats.languages);
-    renderTopRepos(repos);
-    renderRepoTable(repos);
-    renderHeatmap(combinedWeeks);
-
-    dashboard.style.display = 'flex';
-    dashboard.style.flexDirection = 'column';
-    dashboard.style.gap = '20px';
-
-    updateRateLimit();
-
-  } catch (err) {
-    showError(err.message || 'Something went wrong. Please try again.');
-  } finally {
-    hideLoader();
-    setLoading(false);
+    const data=current.sample && login==='river-example'?demo(true):await profile(login,ctrl.signal);
+    if(ctrl.signal.aborted)return;
+    rival=data;
+    const a=metrics(current),b=metrics(data);
+    panel.innerHTML='<table><thead><tr><th>Metric</th><th>@'+esc(current.user.login)+'</th><th>@'+esc(data.user.login)+'</th></tr></thead><tbody>'+
+      [...labels,'External merges'].map((label,i)=>'<tr><th>'+label+'</th><td>'+number(i===5?current.outside?.count:a[i])+'</td><td>'+number(i===5?data.outside?.count:b[i])+'</td></tr>').join('')+
+      '</tbody></table><p>Loaded repos: '+(current.repos?.length ?? '—')+' / '+current.user.public_repos+' and '+(data.repos?.length ?? '—')+' / '+data.user.public_repos+'. Dashes indicate unavailable data.</p>';
+    sync();quota();
+  } catch(e){ if(!ctrl.signal.aborted) panel.textContent=e.message; }
+}
+async function load(login,other) {
+  if(login && !Stats.login(login))return notify('Enter a GitHub username without spaces or slashes.');
+  request?.abort();compareRequest?.abort();activityRequest?.abort();
+  const ctrl=request=new AbortController();
+  setTab(false);
+  notify('Loading public GitHub profile…');
+  try {
+    const data=login?await profile(login,ctrl.signal):demo();
+    if(ctrl.signal.aborted)return;
+    current=data;
+    $('username').value=login || '';
+    if(data.sample) notify('Sample data · Enter a GitHub username to explore a real profile.');
+    render(data);sync();
+    if(other){setTab(true);$('second').value=other;compare(other);}
+  } catch(e) {
+    if(ctrl.signal.aborted)return;
+    if(!current){current=demo();render(current);}
+    notify(e.message+' Showing '+(current.sample?'sample data.':'@'+current.user.login+'.'));
+    quota();
   }
 }
-
-/* ── Aggregate stats ─────────────────────────────────────────── */
-function aggregateStats(repos) {
-  let totalStars = 0, totalForks = 0, totalWatchers = 0;
-  const languages = {};
-
-  repos.forEach(r => {
-    totalStars    += r.stargazers_count || 0;
-    totalForks    += r.forks_count || 0;
-    totalWatchers += r.watchers_count || 0;
-    if (r.language) {
-      // Use size as proxy for bytes (not perfect but best without extra API calls)
-      languages[r.language] = (languages[r.language] || 0) + (r.size || 1);
-    }
+function download(blob,ext) {
+  const a=document.createElement('a');
+  a.download='github-stats-'+current.user.login+'.'+ext;
+  a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+function card() {
+  if(!current)return;
+  const canvas=document.createElement('canvas');
+  canvas.width=1200;canvas.height=630;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#101b27';ctx.fillRect(0,0,1200,630);
+  function line(text,x,y,size,color,max=1040){
+    ctx.fillStyle=color;ctx.font='600 '+size+'px system-ui';ctx.fillText(text,x,y,max);
+  }
+  line('GITHUB STATS'+(current.sample?'    /    SAMPLE DATA':''),72,86,24,'#6ce6bd');
+  line('@'+current.user.login,72,195,70,'#f7fbff');
+  metrics(current).forEach((v,i)=>{
+    line(number(v),72+i*215,340,47,'#f7fbff',196);
+    line(labels[i],72+i*215,388,22,'#adc2d9',200);
   });
-
-  const langArray = Object.entries(languages)
-    .map(([name, bytes]) => ({ name, bytes }))
-    .sort((a, b) => b.bytes - a.bytes);
-
-  return { totalStars, totalForks, totalWatchers, languages: langArray };
-}
-
-/* ── Render profile ──────────────────────────────────────────── */
-function renderProfile(user) {
-  const avatar = $('profileAvatar');
-  avatar.src = user.avatar_url;
-  avatar.alt = user.login;
-
-  $('profileName').textContent  = user.name || user.login;
-  $('profileLogin').textContent = '@' + user.login;
-  $('profileBio').textContent   = user.bio || '';
-  $('profileGhLink').href       = user.html_url;
-
-  const loc = $('profileLocation');
-  if (user.location) {
-    $('locationText').textContent = user.location;
-    loc.style.display = 'inline-flex';
-  } else {
-    loc.style.display = 'none';
-  }
-
-  const comp = $('profileCompany');
-  if (user.company) {
-    $('companyText').textContent = user.company.replace(/^@/, '');
-    comp.style.display = 'inline-flex';
-  } else {
-    comp.style.display = 'none';
-  }
-
-  const blog = $('profileBlog');
-  if (user.blog) {
-    const url = user.blog.startsWith('http') ? user.blog : 'https://' + user.blog;
-    blog.href = url;
-    $('blogText').textContent = user.blog.replace(/^https?:\/\//, '');
-    blog.style.display = 'inline-flex';
-  } else {
-    blog.style.display = 'none';
-  }
-}
-
-/* ── Render overview stats ───────────────────────────────────── */
-function renderStats(user, stats, repos) {
-  const targets = {
-    statRepos:     user.public_repos,
-    statStars:     stats.totalStars,
-    statForks:     stats.totalForks,
-    statFollowers: user.followers,
-    statWatchers:  stats.totalWatchers,
-  };
-  Object.entries(targets).forEach(([id, val]) => {
-    Charts.animateCount($(id), val);
+  let x=72;
+  const t=Stats.totals(current.repos || []);
+  t.langs.forEach(([,n],i)=>{
+    const width=n*1056/t.own.length;ctx.fillStyle=colors[Math.min(i,6)];ctx.fillRect(x,465,width,16);x+=width;
   });
+  line(t.langs.slice(0,5).map(([l,n])=>l+' '+n).join('   ·   '),72,531,24,'#eff5fc');
+  line('Stars, forks and languages across '+t.own.length+' loaded non-forks   /   '+fmt(Date.now()),72,586,20,'#adc2d9');
+  canvas.toBlob(blob=>download(blob,'png'));
 }
-
-/* ── Render language donut ───────────────────────────────────── */
-function renderLanguages(langData) {
-  Charts.drawDonut(
-    $('donut'),
-    $('donutCenter'),
-    $('langLegend'),
-    $('langSub'),
-    langData
-  );
-}
-
-/* ── Render top repos ────────────────────────────────────────── */
-function renderTopRepos(repos) {
-  const container = $('topRepos');
-  container.innerHTML = '';
-
-  const top = repos
-    .filter(r => !r.fork)
-    .sort((a, b) => b.stargazers_count - a.stargazers_count)
-    .slice(0, 8);
-
-  top.forEach((repo, i) => {
-    const rank = i + 1;
-    const langColor = Charts.getLangColor(repo.language, i);
-    const card = document.createElement('a');
-    card.className = 'repo-card';
-    card.href = repo.html_url;
-    card.target = '_blank';
-    card.rel = 'noopener noreferrer';
-    card.innerHTML = `
-      <div class="rank-badge rank-${rank}">${rank}</div>
-      <div class="repo-card__main">
-        <div class="repo-card__name">${escHtml(repo.name)}</div>
-        <div class="repo-card__desc">${escHtml(repo.description || 'No description')}</div>
-        <div class="repo-card__meta">
-          ${repo.language ? `
-          <span class="repo-meta-item">
-            <span class="lang-dot" style="background:${langColor};border-radius:50%"></span>
-            ${escHtml(repo.language)}
-          </span>` : ''}
-          <span class="repo-meta-item">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1l1.5 3.1 3.4.5L8.5 7l.6 3.4L6 8.8l-3.1 1.6.6-3.4-2.4-2.4 3.4-.5z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
-            ${formatNum(repo.stargazers_count)}
-          </span>
-          <span class="repo-meta-item">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><circle cx="6" cy="2.5" r="1.5" stroke="currentColor" stroke-width="1.1"/><circle cx="2.5" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.1"/><circle cx="9.5" cy="9.5" r="1.5" stroke="currentColor" stroke-width="1.1"/><path d="M4.8 5.6C4 6.4 3.1 7.3 2.5 8M7.2 5.6C8 6.4 8.9 7.3 9.5 8M6 4v1.2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
-            ${formatNum(repo.forks_count)}
-          </span>
-        </div>
-      </div>
-    `;
-    container.appendChild(card);
-  });
-}
-
-/* ── Render heatmap ──────────────────────────────────────────── */
-function renderHeatmap(weeklyData) {
-  const hasActivity = Array.isArray(weeklyData) && weeklyData.length > 0;
-  const heatmap = $('heatmap');
-  const legend = $('heatmapLegend');
-
-  heatmap.classList.toggle('heatmap--empty', !hasActivity);
-  legend.hidden = !hasActivity;
-
-  if (!hasActivity) {
-    heatmap.setAttribute('aria-label', 'Commit activity unavailable');
-    heatmap.textContent = 'Commit activity isn\'t available for this profile right now.';
-    $('heatmapSub').textContent = 'Activity unavailable';
-    return;
-  }
-
-  heatmap.setAttribute('aria-label', 'Commit activity heatmap');
-  Charts.drawHeatmap(heatmap, weeklyData);
-  const total = weeklyData.reduce((s, w) => s + w.days.reduce((a, b) => a + b, 0), 0);
-  $('heatmapSub').textContent = `${total.toLocaleString()} commits · last 52 weeks`;
-}
-
-/* ── Render repo table ───────────────────────────────────────── */
-let allRepos = [];
-
-function renderRepoTable(repos) {
-  allRepos = repos;
-  applyTableFilters();
-}
-
-function applyTableFilters() {
-  const filter = ($('repoFilter').value || '').toLowerCase();
-  const sort   = $('repoSort').value;
-
-  let filtered = allRepos.filter(r =>
-    !filter || r.name.toLowerCase().includes(filter) || (r.description || '').toLowerCase().includes(filter)
-  );
-
-  filtered = filtered.sort((a, b) => {
-    if (sort === 'stars')   return b.stargazers_count - a.stargazers_count;
-    if (sort === 'forks')   return b.forks_count - a.forks_count;
-    if (sort === 'updated') return new Date(b.updated_at) - new Date(a.updated_at);
-    if (sort === 'name')    return a.name.localeCompare(b.name);
-    return 0;
-  });
-
-  const tbody = $('repoTableBody');
-  tbody.innerHTML = '';
-
-  if (filtered.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-mute);padding:32px">No repositories found</td></tr>`;
-    return;
-  }
-
-  filtered.forEach(repo => {
-    const langColor = Charts.getLangColor(repo.language, 0);
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td class="td-name">
-        <a href="${escHtml(repo.html_url)}" target="_blank" rel="noopener">${escHtml(repo.name)}</a>
-        ${repo.fork ? '<span style="font-size:10px;color:var(--text-mute);margin-left:6px;background:var(--bg-3);padding:1px 6px;border-radius:10px">fork</span>' : ''}
-        ${repo.archived ? '<span style="font-size:10px;color:var(--text-mute);margin-left:4px">archived</span>' : ''}
-      </td>
-      <td>
-        ${repo.language
-          ? `<span class="td-lang"><span class="lang-dot" style="background:${langColor};width:8px;height:8px;border-radius:50%;display:inline-block;"></span>${escHtml(repo.language)}</span>`
-          : '<span style="color:var(--text-mute)">—</span>'
-        }
-      </td>
-      <td class="td-num">${repo.stargazers_count.toLocaleString()}</td>
-      <td class="td-num">${repo.forks_count.toLocaleString()}</td>
-      <td class="td-date" style="color:var(--text-mute)">${timeAgo(repo.updated_at)}</td>
-    `;
-    tbody.appendChild(tr);
-  });
-}
-
-/* ── Event listeners ─────────────────────────────────────────── */
-searchForm.addEventListener('submit', e => {
-  e.preventDefault();
-  loadUser(searchInput.value);
-});
-
-errorDismiss.addEventListener('click', hideError);
-
-document.querySelectorAll('.hint-chip').forEach(chip => {
-  chip.addEventListener('click', () => {
-    searchInput.value = chip.dataset.user;
-    loadUser(chip.dataset.user);
-  });
-});
-
-$('repoFilter').addEventListener('input', applyTableFilters);
-$('repoSort').addEventListener('change', applyTableFilters);
-
-/* ── URL param autoload ──────────────────────────────────────── */
-(function init() {
-  const params = new URLSearchParams(window.location.search);
-  const user   = params.get('user');
-  if (user) {
-    searchInput.value = user;
-    loadUser(user);
-  }
-})();
-
-/* ── Helpers ─────────────────────────────────────────────────── */
-function escHtml(str) {
-  return String(str || '')
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
+$('search').onsubmit=e=>{e.preventDefault();load($('username').value.trim().replace(/^@/,''));};
+$('against').onsubmit=e=>{e.preventDefault();compare($('second').value.trim().replace(/^@/,''));};
+$('overview').onclick=()=>setTab(false);
+$('compare').onclick=()=>{setTab(true);if(current?.sample){$('second').value='river-example';compare('river-example');}};
+for(const id of ['order','limit']) $(id).onchange=()=>{sync();activity();};
+$('retry').onclick=activity;
+for(const id of ['filter','sort','scope']) $(id).oninput=()=>{visible=10;table();};
+$('more').onclick=()=>{visible+=20;table();};
+$('png').onclick=card;
+$('json').onclick=()=>{
+  if(!current)return;
+  const exportData=d=>d && ({...d,metrics:Object.fromEntries(labels.map((l,i)=>[l,metrics(d)[i]??null]))});
+  download(new Blob([JSON.stringify({generatedAt:new Date(),profile:exportData(current),comparison:exportData(rival)},null,2)],{type:'application/json'}),'json');
+};
+$('share').onclick=async()=>{
+  if(!current)return;
+  if(location.protocol==='file:')return notify('Serve this preview over HTTP to copy a shareable URL.');
+  try {await navigator.clipboard.writeText(locationFor());notify('Link copied'+(current.sample?' · Sample data':''));}
+  catch {window.prompt('Copy profile URL',locationFor());}
+};
+const root=document.documentElement;
+try {root.classList.toggle('light',localStorage.getItem('ghstats-theme')==='light');} catch {}
+$('theme').onclick=()=>{
+  const light=root.classList.toggle('light');
+  try {localStorage.setItem('ghstats-theme',light?'light':'dark');} catch {}
+};
+const params=new URLSearchParams(location.search);
+if(['3','5','10','20'].includes(params.get('limit'))) $('limit').value=params.get('limit');
+if(params.get('order')==='recent') $('order').value='recent';
+load(params.get('user'),params.get('compare'));

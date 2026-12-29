@@ -1,0 +1,25 @@
+name: Dashboard checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test tests/stats.test.js
+      - run: bash tests/browser.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-screens
+          path: screenshots/*.png

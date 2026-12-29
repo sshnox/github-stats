@@ -1,51 +1,66 @@
-/* api.js — GitHub Public API wrapper */
 'use strict';
-
-window.GHApi = (() => {
-  const BASE = 'https://api.github.com';
-  const HEADERS = { Accept: 'application/vnd.github+json' };
-
-  async function get(path) {
-    const res = await fetch(BASE + path, { headers: HEADERS });
-    if (res.status === 404) throw new Error('User not found.');
-    if (res.status === 403) throw new Error('API rate limit exceeded. Try again in a minute.');
-    if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
-    return res.json();
+const GHApi = (() => {
+  const cache = new Map(), pending = new Map(), limits = {};
+  function rate() {
+    return Object.entries(limits).map(([k,v]) => k + ' ' + v.left + '/' + v.max).join(' · ');
   }
-
-  async function getUser(username) {
-    return get(`/users/${username}`);
+  async function request(path, group, signal) {
+    let quota = limits[group];
+    if (quota?.until > Date.now()) throw Error('Rate limited until ' + new Date(quota.until).toLocaleTimeString());
+    const res = await fetch('https://api.github.com' + path, {
+      signal, credentials: 'omit', headers: { Accept: 'application/vnd.github+json' }
+    });
+    const header = key => Number(res.headers.get('x-ratelimit-' + key));
+    const reset = header('reset') * 1000;
+    const retry = Number(res.headers.get('retry-after')) * 1000;
+    const limited = res.status === 429 || (res.status === 403 && (retry || header('remaining') === 0));
+    if (res.headers.has('x-ratelimit-remaining') || limited) {
+      quota = limits[group] = { left: header('remaining'), max: header('limit'),
+        until: limited || !header('remaining') ? (retry ? Date.now() + retry : reset || Date.now() + 60000) : 0 };
+    }
+    if (limited) throw Error('Rate limited until ' + new Date(quota.until).toLocaleTimeString());
+    if (res.status === 404) throw Error('Profile or repository not found.');
+    if (res.status === 202) throw Error('GitHub is preparing statistics. Retry shortly.');
+    if (res.status === 204) throw Error('No statistics returned.');
+    if (!res.ok) throw Error('GitHub returned ' + res.status + '.');
+    const value = await res.json();
+    if (!value.incomplete_results) {
+      if (cache.size >= 150) cache.delete(cache.keys().next().value);
+      cache.set(path, { value, until: Date.now() + 300000 });
+    }
+    return value;
   }
-
-  async function getRepos(username) {
-    const allRepos = [];
-    let page = 1;
-    while (true) {
-      const batch = await get(`/users/${username}/repos?per_page=100&page=${page}&sort=pushed`);
-      allRepos.push(...batch);
+  function get(path, signal) {
+    const hit = cache.get(path);
+    if (hit?.until > Date.now()) return Promise.resolve(hit.value);
+    const old = pending.get(path);
+    if (old && !old.signal?.aborted) return old.promise;
+    const promise = request(path, path.startsWith('/search/') ? 'search' : 'core',
+      AbortSignal.any([AbortSignal.timeout(16000), ...(signal ? [signal] : [])]))
+      .finally(() => { if (pending.get(path)?.promise === promise) pending.delete(path); });
+    pending.set(path, { promise, signal });
+    return promise;
+  }
+  async function repos(login, signal) {
+    const rows = new Map();
+    for (let page = 1; page <= 5; page++) {
+      const batch = await get('/users/' + login + '/repos?type=owner&sort=pushed&per_page=100&page=' + page, signal);
+      for (const r of batch) {
+        if (r.private || r.owner.login.toLowerCase() !== login.toLowerCase()) continue;
+        rows.set(r.id, { name:r.name, fork:r.fork, archived:r.archived, language:r.language,
+          stars:r.stargazers_count, forks:r.forks_count, updated:r.pushed_at, description:r.description });
+      }
       if (batch.length < 100) break;
-      if (page >= 5) break; // cap at 500 repos
-      page++;
     }
-    return allRepos;
+    return [...rows.values()];
   }
-
-  async function getCommitActivity(username, repoName) {
-    try {
-      return await get(`/repos/${username}/${repoName}/stats/commit_activity`);
-    } catch {
-      return null;
-    }
+  function query(login, outside) {
+    return 'is:pr is:merged is:public author:' + login + (outside ? ' -user:' + login : '');
   }
-
-  async function getRateLimit() {
-    try {
-      const data = await get('/rate_limit');
-      return data.rate;
-    } catch {
-      return null;
-    }
+  async function merges(login, outside, signal) {
+    const data = await get('/search/issues?q=' + encodeURIComponent(query(login, outside)) + '&sort=updated&order=desc&per_page=5',signal);
+    return { count:data.incomplete_results ? null : data.total_count, partial:data.incomplete_results,
+      items:data.items.map(i => ({ title:i.title, url:i.html_url, repo:i.repository_url.split('/').slice(-2).join('/') })) };
   }
-
-  return { getUser, getRepos, getCommitActivity, getRateLimit };
+  return { get, repos, query, merges, rate };
 })();
